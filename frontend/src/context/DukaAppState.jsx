@@ -5,6 +5,7 @@ import { translate } from '../i18n'
 const API_BASE = import.meta.env.VITE_API_BASE_URL || `${window.location.protocol}//${window.location.hostname}:8000`
 const STORE_PREFIX = 'dukadeni-ledger:'
 const LANGUAGE_KEY = 'dukadeni-language'
+const AUTH_SESSION_KEY = 'dukadeni-auth-session'
 
 function getStoredLanguage() {
   try {
@@ -135,14 +136,30 @@ export function DukaAppState({ children }) {
 
   useEffect(() => {
     let active = true
-    fetch(`${API_BASE}/api/auth/session/`, { credentials: 'include' })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('The shop server could not check your sign-in.')
-        return response.json()
+    Promise.resolve()
+      .then(() => {
+        try {
+          return sessionStorage.getItem(AUTH_SESSION_KEY) === 'true'
+        } catch (error) {
+          console.error('Could not read the saved DukaDeni sign-in.', error)
+          throw new Error('Could not access the saved sign-in for this tab. Please enable session storage and try again.', { cause: error })
+        }
+      })
+      .then((hasSavedAuthSession) => {
+        if (!hasSavedAuthSession) return null
+        return fetch(`${API_BASE}/api/auth/session/`, { credentials: 'include' })
+          .then(async (response) => {
+            if (!response.ok) throw new Error('The shop server could not check your sign-in.')
+            return response.json()
+          })
       })
       .then(async (data) => {
         if (!active) return
-        if (data.authenticated) await acceptUser(data.user)
+        if (data?.authenticated) {
+          await acceptUser(data.user)
+        } else if (data) {
+          sessionStorage.removeItem(AUTH_SESSION_KEY)
+        }
         if (active) setAuthReady(true)
       })
       .catch((error) => {
@@ -169,6 +186,7 @@ export function DukaAppState({ children }) {
   const signIn = useCallback(async (credentials) => {
     setAuthError('')
     const data = await postJson('/api/auth/login/', credentials)
+    sessionStorage.setItem(AUTH_SESSION_KEY, 'true')
     await acceptUser(data.user)
     return data
   }, [acceptUser])
@@ -176,17 +194,34 @@ export function DukaAppState({ children }) {
   const register = useCallback(async (details) => {
     setAuthError('')
     const data = await postJson('/api/auth/register/', details)
+    sessionStorage.setItem(AUTH_SESSION_KEY, 'true')
     await acceptUser(data.user)
     return data
   }, [acceptUser])
 
   const signOut = useCallback(async () => {
     setMutationError('')
-    await postJson('/api/auth/logout/', {})
+    let signOutError = null
+    try {
+      await postJson('/api/auth/logout/', {})
+    } catch (error) {
+      signOutError = error
+    }
+    try {
+      sessionStorage.removeItem(AUTH_SESSION_KEY)
+    } catch (error) {
+      console.error('Could not clear the saved DukaDeni sign-in.', error)
+      if (!signOutError) signOutError = new Error('Could not clear the saved sign-in for this tab.')
+    }
     setUser(null)
     setPage('welcome')
+    applyLedger(null)
+    setSelectedCustomerId(null)
+    setPaymentState({ stage: 'form', amount: '', error: '' })
+    setAuthError('')
+    if (signOutError) throw signOutError
     notify('You have signed out.')
-  }, [notify])
+  }, [applyLedger, notify])
 
   const saveShopSettings = useCallback(async (details) => {
     setMutationError('')
